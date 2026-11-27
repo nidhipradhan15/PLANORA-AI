@@ -4,14 +4,20 @@
 
 PLANORA AI combines group project planning, task tracking, team collaboration, and a Gemini-powered project assistant in one responsive workspace.
 
+## Problem and objectives
+
+Student teams often coordinate deadlines, ownership, meeting notes, and project status across disconnected chats and documents. PLANORA AI gives each team a shared source of truth, then uses generative AI to turn project context into reviewable plans, tasks, and recommendations.
+
+The project aims to make team work visible, help members balance workload, surface deadlines and risks early, and keep AI changes accountable through explicit review and server-side authorization.
+
 ## Features
 
 - Email and password registration, JWT sessions, secure Argon2 password hashing, profile settings, and theme preference.
-- Teams with leader/member access, secure expiring invitation tokens, project spaces, project membership, and team skill profiles.
+- Teams with leader/member access, role management, secure expiring invitations, join-by-token, team editing/deletion, project spaces, project membership, and team skill profiles.
 - Relational projects, tasks, assignments, priorities, deadlines, comments, progress rollups, and drag-and-drop Kanban updates.
 - Gemini AI project planning, task generation, skill/workload-aware assignment suggestions, deadline suggestions, project summaries, risk analysis, and meeting-note extraction.
-- AI responses use live project/task context and remain proposals until a user confirms saving them.
-- Calendar agenda/month views, in-app deadline/assignment/comment notifications, reports, charts, CSV export, and PDF export.
+- AI chat answers from live project/task context. Task creation suggestions and natural-language status, assignment, and deadline changes stay in a review card until a user confirms; the API rechecks authorization when applying each change.
+- Calendar agenda/month views, in-app invitation/project/deadline/assignment/comment notifications, reports, charts, CSV export, and PDF export.
 - FastAPI OpenAPI docs at `/docs`, Alembic migrations, and deployment templates for Render, Supabase PostgreSQL, and Vercel.
 
 ## Architecture
@@ -27,6 +33,14 @@ PostgreSQL (Supabase)
 ```
 
 The browser only calls the PLANORA API. Database and Gemini credentials stay on the backend. The API enforces project and team access checks for every protected operation.
+
+## Database design
+
+SQLAlchemy models and Alembic migrations define relational tables for users, teams, team memberships, invitations, projects, project memberships, tasks, task comments, task dependencies, milestones, chat conversations, chat messages, notifications, activity logs, and meeting notes. Foreign keys and uniqueness rules protect memberships and user identity. Task deadlines, assignment, progress, and analytics are derived from persisted records.
+
+## AI integration
+
+The FastAPI backend calls Gemini through the official Google GenAI Python SDK and requests schema-constrained JSON for planning, task generation, assignment and deadline suggestions, summaries, risk analysis, and meeting-note extraction. Chat context is built only from projects the signed-in user can access. Creation suggestions and task status, assignee, and deadline changes require an explicit confirmation; the backend revalidates the project, task, member, and caller permissions before writing. Gemini never receives database credentials or executes SQL.
 
 ## Local development
 
@@ -117,3 +131,10 @@ AI prompts include only the user message and the project/task/member facts neede
 - Email delivery/password recovery require an email provider and credentials; invitations produce secure tokens that can be shared manually until email is configured.
 - Deployment templates are ready, but hosted deployment requires authenticated access to Git hosting, Vercel, Render, Supabase, and an approved Gemini API key.
 - The app includes the core project, team, task, AI, notification, calendar, analytics, and export flows. It does not claim email delivery where no email provider is configured.
+
+## Future enhancements
+
+- Configure verified email delivery for invitations and password recovery.
+- Add managed profile-image and project-attachment storage.
+- Add richer historical productivity trends and optional push notifications.
+- Add calendar-provider synchronization and team-level audit exports.

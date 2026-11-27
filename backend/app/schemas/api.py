@@ -1,4 +1,5 @@
 from datetime import date
+from typing import Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
@@ -24,6 +25,10 @@ class UserUpdate(BaseModel):
 class TeamInput(BaseModel):
     name: str = Field(min_length=2, max_length=140)
     description: str = ""
+
+
+class TeamRoleInput(BaseModel):
+    role: Literal["leader", "member"]
 
 
 class InviteInput(BaseModel):
@@ -70,6 +75,15 @@ class ChatInput(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
     conversation_id: int | None = None
     project_id: int | None = None
+
+
+class ChatActionConfirmInput(BaseModel):
+    project_id: int
+    operation: Literal["update_task_status", "assign_task", "update_task_deadline"]
+    task_id: int = Field(ge=1)
+    status: Literal["To Do", "In Progress", "In Review", "Completed"] | None = None
+    assignee_id: int | None = Field(default=None, ge=1)
+    deadline: date | None = None
 
 
 class PlanInput(BaseModel):

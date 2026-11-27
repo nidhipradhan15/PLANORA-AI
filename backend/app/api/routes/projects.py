@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from app.core.deps import get_current_user
 from app.database import get_db
-from app.models.entities import Milestone, Project, ProjectMember, Task, TeamMember, User
+from app.models.entities import Milestone, Notification, Project, ProjectMember, Task, TeamMember, User
 from app.schemas.api import ProjectInput
 from app.services.access import log_activity, project_access, require_team_member
 
@@ -37,6 +37,10 @@ def create_project(payload: ProjectInput, db: Session = Depends(get_db), user: U
         for m in db.query(TeamMember).filter_by(team_id=project.team_id).all():
             if m.user_id != user.id and not db.query(ProjectMember).filter_by(project_id=project.id, user_id=m.user_id).first():
                 db.add(ProjectMember(project_id=project.id, user_id=m.user_id))
+            if m.user_id != user.id:
+                teammate = db.get(User, m.user_id)
+                if teammate and teammate.notifications_enabled:
+                    db.add(Notification(user_id=teammate.id, title="New team project", body=project.name, kind="project"))
     log_activity(db, user, "created project", project.name, project.id)
     db.commit(); db.refresh(project)
     return serialize(project, db, user.id)
@@ -59,6 +63,11 @@ def update_project(project_id: int, payload: ProjectInput, db: Session = Depends
         require_team_member(db, payload.team_id, user, leader=True)
     for key, value in payload.model_dump().items(): setattr(project, key, value)
     log_activity(db, user, "updated project", project.name, project.id)
+    for member in db.query(ProjectMember).filter_by(project_id=project.id).all():
+        if member.user_id != user.id:
+            teammate = db.get(User, member.user_id)
+            if teammate and teammate.notifications_enabled:
+                db.add(Notification(user_id=teammate.id, title="Project updated", body=project.name, kind="project"))
     db.commit(); db.refresh(project)
     return serialize(project, db, user.id)
 

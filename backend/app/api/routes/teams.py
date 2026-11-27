@@ -4,8 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.core.deps import get_current_user
 from app.database import get_db
-from app.models.entities import Invitation, Project, ProjectMember, Team, TeamMember, User
-from app.schemas.api import InviteInput, TeamInput
+from app.models.entities import Invitation, Notification, Project, ProjectMember, Team, TeamMember, User
+from app.schemas.api import InviteInput, TeamInput, TeamRoleInput
 from app.services.access import require_team_member, team_role
 
 router = APIRouter(prefix="/teams", tags=["teams"])
@@ -52,14 +52,31 @@ def delete_team(team_id: int, db: Session = Depends(get_db), user: User = Depend
     db.delete(team); db.commit()
 
 
+@router.patch("/{team_id}/members/{member_id}")
+def update_member_role(team_id: int, member_id: int, payload: TeamRoleInput, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    team = require_team_member(db, team_id, user, leader=True)
+    if member_id == team.owner_id:
+        raise HTTPException(422, "The team owner must remain a leader")
+    member = db.query(TeamMember).filter_by(team_id=team_id, user_id=member_id).first()
+    if not member:
+        raise HTTPException(404, "Team member not found")
+    member.role = payload.role
+    db.commit()
+    return {"team_id": team_id, "user_id": member_id, "role": member.role}
+
+
 @router.post("/{team_id}/invite", status_code=201)
 def invite(team_id: int, payload: InviteInput, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    require_team_member(db, team_id, user, leader=True)
+    team = require_team_member(db, team_id, user, leader=True)
     email = payload.email.lower()
     if db.query(TeamMember).join(User).filter(TeamMember.team_id == team_id, User.email == email).first():
         raise HTTPException(409, "This person is already on the team")
     invite = Invitation(team_id=team_id, email=email, token=secrets.token_urlsafe(32), expires_at=datetime.now(timezone.utc) + timedelta(days=7))
     db.add(invite); db.commit(); db.refresh(invite)
+    invited_user = db.query(User).filter_by(email=email).first()
+    if invited_user and invited_user.notifications_enabled:
+        db.add(Notification(user_id=invited_user.id, title="Team invitation", body=f"You were invited to {team.name}. Invitation token: {invite.token}", kind="invitation"))
+        db.commit()
     return {"id": invite.id, "email": invite.email, "token": invite.token, "expires_at": invite.expires_at, "note": "Share this invitation token securely; email delivery is not configured."}
 
 

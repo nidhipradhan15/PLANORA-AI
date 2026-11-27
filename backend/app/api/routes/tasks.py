@@ -106,7 +106,12 @@ def assign_task(task_id: int, payload: AssignmentInput, db: Session = Depends(ge
     if payload.assignee_id is not None:
         if not db.query(ProjectMember).filter_by(project_id=task.project_id, user_id=payload.assignee_id).first():
             raise HTTPException(422, "Assignee must be a project member")
+    previous_assignee = task.assignee_id
     task.assignee_id = payload.assignee_id
+    assignee = db.get(User, payload.assignee_id) if payload.assignee_id else None
+    if assignee and assignee.id != previous_assignee and assignee.id != user.id and assignee.notifications_enabled:
+        db.add(Notification(user_id=assignee.id, title="Task assigned to you", body=task.title, kind="assignment"))
+    log_activity(db, user, "assigned task", task.title, task.project_id)
     db.commit(); db.refresh(task)
     return task_view(task, db)
 

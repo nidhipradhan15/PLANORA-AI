@@ -6,9 +6,9 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.deps import get_current_user
 from app.database import get_db
-from app.models.entities import ChatConversation, ChatMessage, MeetingNote, Milestone, Project, ProjectMember, Task, TeamMember, User
-from app.schemas.api import ChatInput, NotesInput, PlanInput, TaskInput
-from app.services.access import project_access
+from app.models.entities import ChatConversation, ChatMessage, MeetingNote, Milestone, Notification, Project, ProjectMember, Task, TeamMember, User
+from app.schemas.api import ChatActionConfirmInput, ChatInput, NotesInput, PlanInput, TaskInput
+from app.services.access import log_activity, project_access
 from app.services.gemini import generate_json
 
 router = APIRouter(prefix="/ai", tags=["generative AI"])
@@ -47,7 +47,7 @@ def project_context(db: Session, project_id: int, user: User) -> tuple[Project, 
 
 TASK_SCHEMA = {"type":"object","properties":{"tasks":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"},"priority":{"type":"string","enum":["Low","Medium","High","Critical"]},"estimated_effort":{"type":"integer"}},"required":["title","description","priority","estimated_effort"]}}},"required":["tasks"]}
 PLAN_SCHEMA = {"type":"object","properties":{"phases":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string"},"start_offset_days":{"type":"integer"},"duration_days":{"type":"integer"},"tasks":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"},"priority":{"type":"string","enum":["Low","Medium","High","Critical"]},"estimated_effort":{"type":"integer"},"depends_on":{"type":"array","items":{"type":"string"}}},"required":["title","description","priority","estimated_effort","depends_on"]}}},"required":["name","description","start_offset_days","duration_days","tasks"]}},"milestones":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"offset_days":{"type":"integer"}},"required":["title","offset_days"]}},"assumptions":{"type":"array","items":{"type":"string"}}},"required":["phases","milestones","assumptions"]}
-CHAT_SCHEMA = {"type":"object","properties":{"reply":{"type":"string"},"proposed_tasks":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"},"priority":{"type":"string","enum":["Low","Medium","High","Critical"]},"estimated_effort":{"type":"integer"}},"required":["title","description","priority","estimated_effort"]}}},"required":["reply","proposed_tasks"]}
+CHAT_SCHEMA = {"type":"object","properties":{"reply":{"type":"string"},"proposed_tasks":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"},"priority":{"type":"string","enum":["Low","Medium","High","Critical"]},"estimated_effort":{"type":"integer"}},"required":["title","description","priority","estimated_effort"]}},"action":{"type":"object","properties":{"operation":{"type":"string","enum":["none","update_task_status","assign_task","update_task_deadline"]},"task_id":{"type":"integer"},"status":{"type":"string","enum":["none","To Do","In Progress","In Review","Completed"]},"assignee_id":{"type":"integer"},"deadline":{"type":"string"}},"required":["operation","task_id","status","assignee_id","deadline"]}},"required":["reply","proposed_tasks","action"]}
 
 
 @router.get("/conversations")
@@ -81,14 +81,78 @@ def chat(payload: ChatInput, request: Request, db: Session = Depends(get_db), us
     conversation = own_conversation(db, payload.conversation_id, user, payload.project_id)
     history = db.query(ChatMessage).filter_by(conversation_id=conversation.id).order_by(ChatMessage.created_at.desc()).limit(12).all()[::-1]
     prompt = f"Current project data (authoritative; do not invent records): {context}\nRecent conversation:\n" + "\n".join(f"{m.role}: {m.content}" for m in history) + f"\nUser: {payload.message}"
-    response = generate_json(prompt, CHAT_SCHEMA, "You are PLANORA AI, a practical project collaboration assistant. Ground statements in provided project data, state when information is missing, and avoid claiming that changes were made. If the user requests tasks, return them as proposed_tasks for explicit review; never perform database changes in this response. Keep reply concise and helpful.")
+    response = generate_json(prompt, CHAT_SCHEMA, "You are PLANORA AI, a practical project collaboration assistant. Ground statements in the supplied project and member data. For a direct request to change an existing task status, assign an existing task to a listed member, or change an existing task deadline, return one structured action with its exact task and member IDs from context. Never guess IDs or claim a change already happened. Set action.operation to none for questions, suggestions, missing matches, ambiguous requests, create/delete requests, or when no project is selected. For task creation, return proposed_tasks for explicit review. Keep reply concise and say the suggested change awaits confirmation.")
     reply = str(response.get("reply", ""))[:12000]
     proposals = response.get("proposed_tasks", [])[:40]
+    action = response.get("action") or {"operation": "none"}
+    pending_action = None
+    operation = action.get("operation")
+    if payload.project_id and operation in {"update_task_status", "assign_task", "update_task_deadline"}:
+        task = db.get(Task, action.get("task_id"))
+        if task and task.project_id == payload.project_id:
+            pending_action = {"operation": operation, "project_id": payload.project_id, "task_id": task.id, "task_title": task.title}
+            if operation == "update_task_status" and action.get("status") in {"To Do", "In Progress", "In Review", "Completed"}:
+                pending_action["status"] = action["status"]
+            elif operation == "assign_task":
+                member = db.get(User, action.get("assignee_id"))
+                if member and (member.id == project.owner_id or db.query(ProjectMember).filter_by(project_id=project.id, user_id=member.id).first()):
+                    pending_action.update({"assignee_id": member.id, "assignee_name": member.name})
+            elif operation == "update_task_deadline":
+                try:
+                    pending_action["deadline"] = date.fromisoformat(action.get("deadline", "")).isoformat()
+                except (TypeError, ValueError):
+                    pending_action = None
+            if operation == "update_task_status" and "status" not in pending_action:
+                pending_action = None
+            if operation == "assign_task" and "assignee_id" not in pending_action:
+                pending_action = None
     db.add(ChatMessage(conversation_id=conversation.id, role="user", content=payload.message))
     db.add(ChatMessage(conversation_id=conversation.id, role="assistant", content=reply))
     if conversation.title == "New conversation": conversation.title = payload.message[:80]
     db.commit()
-    return {"conversation_id": conversation.id, "reply": reply, "proposed_tasks": proposals}
+    return {"conversation_id": conversation.id, "reply": reply, "proposed_tasks": proposals, "pending_action": pending_action}
+
+
+@router.post("/confirm-action")
+def confirm_chat_action(payload: ChatActionConfirmInput, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    project = project_access(db, payload.project_id, user)
+    task = db.get(Task, payload.task_id)
+    if not task or task.project_id != project.id:
+        raise HTTPException(404, "Task not found in this project")
+    if payload.operation == "update_task_status":
+        if payload.status is None:
+            raise HTTPException(422, "A status is required")
+        if task.assignee_id != user.id:
+            project_access(db, project.id, user, write=True)
+        task.status = payload.status
+        detail = f"{task.title} → {payload.status}"
+        log_activity(db, user, "changed task status", detail, project.id)
+        if payload.status == "Completed" and project.owner_id != user.id:
+            owner = db.get(User, project.owner_id)
+            if owner and owner.notifications_enabled:
+                db.add(Notification(user_id=owner.id, title="Task completed", body=task.title, kind="completion"))
+        result = {"message": f"Updated {task.title} to {payload.status}.", "task_id": task.id, "status": task.status}
+    elif payload.operation == "assign_task":
+        project_access(db, project.id, user, write=True)
+        if payload.assignee_id is None:
+            raise HTTPException(422, "Choose a project member")
+        member = db.get(User, payload.assignee_id)
+        if not member or (member.id != project.owner_id and not db.query(ProjectMember).filter_by(project_id=project.id, user_id=member.id).first()):
+            raise HTTPException(422, "Assignee must be a member of this project")
+        task.assignee_id = member.id
+        log_activity(db, user, "assigned task", f"{task.title} → {member.name}", project.id)
+        if member.id != user.id and member.notifications_enabled:
+            db.add(Notification(user_id=member.id, title="Task assigned to you", body=task.title, kind="assignment"))
+        result = {"message": f"Assigned {task.title} to {member.name}.", "task_id": task.id, "assignee_id": member.id}
+    else:
+        project_access(db, project.id, user, write=True)
+        if payload.deadline is None:
+            raise HTTPException(422, "A valid deadline is required")
+        task.deadline = payload.deadline
+        log_activity(db, user, "changed task deadline", f"{task.title} → {payload.deadline.isoformat()}", project.id)
+        result = {"message": f"Changed the deadline for {task.title} to {payload.deadline.isoformat()}.", "task_id": task.id, "deadline": task.deadline}
+    db.commit()
+    return result
 
 
 @router.post("/generate-plan")
