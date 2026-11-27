@@ -31,3 +31,4 @@
 .team-header-actions{display:flex;gap:7px;flex-wrap:wrap;align-items:center}.team-header-actions .btn{white-space:nowrap}
 .task-toolbar>select{max-width:190px}.task-toolbar>.btn{white-space:nowrap}@media(max-width:1050px){.task-toolbar{flex-wrap:wrap}.task-toolbar>select{flex:1}}
 .productivity-panel{grid-column:1/-1}.productivity-panel .chart-area{height:220px}.trend-empty{height:175px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:6px;color:var(--muted);font-size:9px}.trend-empty svg{color:var(--primary)}.trend-empty b{color:var(--ink-2);font-size:10px}
+.member-workload{display:flex;align-items:center;justify-content:space-between;margin-top:8px;padding-top:7px;border-top:1px solid var(--line);color:var(--muted);font-size:8px}.member-workload b{min-width:23px;height:20px;display:grid;place-items:center;border-radius:6px;background:var(--primary-light);color:var(--primary);font:700 9px 'Manrope'}

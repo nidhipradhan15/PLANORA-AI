@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.core.deps import get_current_user
 from app.database import get_db
-from app.models.entities import Invitation, Notification, Project, ProjectMember, Team, TeamMember, User
+from app.models.entities import Invitation, Notification, Project, ProjectMember, Task, Team, TeamMember, User
 from app.schemas.api import InviteInput, TeamInput, TeamRoleInput
 from app.services.access import require_team_member, team_role
 
@@ -30,7 +30,8 @@ def create_team(payload: TeamInput, db: Session = Depends(get_db), user: User = 
 def get_team(team_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     team = require_team_member(db, team_id, user)
     members = db.query(TeamMember, User).join(User, User.id == TeamMember.user_id).filter(TeamMember.team_id == team_id).all()
-    return {"team": team, "members": [{"id": u.id, "name": u.name, "email": u.email, "skills": u.skills, "role": m.role} for m, u in members]}
+    project_ids = [p.id for p in db.query(Project.id).filter_by(team_id=team_id).all()]
+    return {"team": team, "members": [{"id": u.id, "name": u.name, "email": u.email, "skills": u.skills, "role": m.role, "open_tasks": db.query(Task).filter(Task.project_id.in_(project_ids or [-1]), Task.assignee_id == u.id, Task.status != "Completed").count()} for m, u in members]}
 
 
 @router.patch("/{team_id}")

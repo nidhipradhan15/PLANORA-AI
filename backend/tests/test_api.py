@@ -30,6 +30,8 @@ def test_team_invite_project_task_and_comments(client):
     task = client.post("/api/tasks", headers=owner_headers, json={"project_id": project.json()["id"], "title": "Design onboarding", "assignee_id": member["user"]["id"], "priority": "High"})
     assert task.status_code == 201, task.text
     assert any(n["title"] == "New task assigned" for n in client.get("/api/notifications", headers=member_headers).json())
+    team_detail = client.get(f"/api/teams/{team['id']}", headers=owner_headers).json()
+    assert next(m for m in team_detail["members"] if m["id"] == member["user"]["id"])["open_tasks"] == 1
     changed = client.patch(f"/api/tasks/{task.json()['id']}/status", headers=member_headers, json={"status": "In Progress"})
     assert changed.status_code == 200
     comment = client.post(f"/api/tasks/{task.json()['id']}/comments", headers=member_headers, json={"body": "I have started the wireframes."})
