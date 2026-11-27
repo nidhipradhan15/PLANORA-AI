@@ -122,3 +122,91 @@ def test_team_edit_delete_and_role_management_are_leader_only(client):
     assert client.get(f"/api/projects/{project['id']}", headers=owner_headers).status_code == 200
     assert client.get(f"/api/projects/{project['id']}", headers=member_headers).status_code == 403
 
+
+def test_ai_project_plan_saves_tasks_dependencies_and_milestones(client, monkeypatch):
+    owner = register(client, "Planner", "planner@example.edu")
+    headers = auth(owner["access_token"])
+    project = client.post("/api/projects", headers=headers, json={"name": "Research portal"}).json()
+    generated = {
+        "phases": [{"name": "Build", "description": "Implement the first version.", "start_offset_days": 0, "duration_days": 5, "tasks": [
+            {"title": "Define requirements", "description": "Agree on scope.", "priority": "High", "estimated_effort": 2, "depends_on": []},
+            {"title": "Build prototype", "description": "Create a working prototype.", "priority": "Medium", "estimated_effort": 3, "depends_on": ["Define requirements"]},
+        ]}],
+        "milestones": [{"title": "Prototype review", "offset_days": 5}],
+        "assumptions": [],
+    }
+    monkeypatch.setattr("app.api.routes.ai.generate_json", lambda *args, **kwargs: generated)
+    plan = client.post("/api/ai/generate-plan", headers=headers, json={"project_name": "Research portal", "description": "Build a research app", "duration_days": 20})
+    assert plan.status_code == 200 and plan.json()["phases"] == generated["phases"]
+    saved = client.post("/api/ai/save-plan", headers=headers, json={"project_id": project["id"], **generated})
+    assert saved.status_code == 201, saved.text
+    assert saved.json()["tasks_created"] == 2 and saved.json()["milestones_created"] == 1
+    tasks = client.get(f"/api/tasks?project_id={project['id']}", headers=headers).json()
+    prerequisite = next(t for t in tasks if t["title"] == "Define requirements")
+    dependent = next(t for t in tasks if t["title"] == "Build prototype")
+    dependencies = client.get(f"/api/tasks/{dependent['id']}/dependencies", headers=headers).json()
+    assert dependencies[0]["depends_on_task_id"] == prerequisite["id"]
+    detail = client.get(f"/api/projects/{project['id']}", headers=headers).json()
+    assert detail["milestones"][0]["title"] == "Prototype review"
+
+    notes_result = {
+        "summary": "The team agreed to build a clickable prototype.",
+        "decisions": ["Use a responsive layout."],
+        "tasks": [{"title": "Create responsive prototype", "description": "Build the agreed screens.", "priority": "High", "assignee_name": "", "deadline": ""}],
+    }
+    monkeypatch.setattr("app.api.routes.ai.generate_json", lambda *args, **kwargs: notes_result)
+    extracted = client.post("/api/ai/meeting-notes", headers=headers, json={"project_id": project["id"], "title": "Design sync", "content": "Build a responsive prototype using the screens we agreed on."})
+    assert extracted.status_code == 200 and extracted.json()["note_id"] > 0
+    saved_notes = client.post("/api/ai/save-tasks", headers=headers, json={"project_id": project["id"], "tasks": extracted.json()["tasks"]})
+    assert saved_notes.status_code == 201
+    assert any(t["title"] == "Create responsive prototype" for t in client.get(f"/api/tasks?project_id={project['id']}", headers=headers).json())
+
+
+def test_ai_assignment_suggestions_are_filtered_and_saved_after_review(client, monkeypatch):
+    owner = register(client, "Assignment Lead", "assignment-lead@example.edu")
+    member = register(client, "Assignment Peer", "assignment-peer@example.edu")
+    headers = auth(owner["access_token"])
+    team = client.post("/api/teams", headers=headers, json={"name": "Assignments"}).json()
+    invitation = client.post(f"/api/teams/{team['id']}/invite", headers=headers, json={"email": "assignment-peer@example.edu"}).json()
+    client.post(f"/api/teams/join/{invitation['token']}", headers=auth(member["access_token"]))
+    project = client.post("/api/projects", headers=headers, json={"name": "Work split", "team_id": team["id"]}).json()
+    task = client.post("/api/tasks", headers=headers, json={"project_id": project["id"], "title": "Write API tests"},).json()
+    monkeypatch.setattr("app.api.routes.ai.generate_json", lambda *args, **kwargs: {
+        "assignments": [
+            {"task_id": task["id"], "member_id": member["user"]["id"], "reason": "Relevant skills."},
+            {"task_id": 999999, "member_id": member["user"]["id"], "reason": "Unknown task."},
+            {"task_id": task["id"], "member_id": 999999, "reason": "Unknown member."},
+        ],
+        "notes": [],
+    })
+    suggested = client.post("/api/ai/assign-tasks", headers=headers, json={"project_id": project["id"]})
+    assert suggested.status_code == 200
+    assert len(suggested.json()["assignments"]) == 1
+    saved = client.post("/api/ai/save-assignments", headers=headers, json={"project_id": project["id"], "assignments": suggested.json()["assignments"]})
+    assert saved.status_code == 200
+    assert client.get(f"/api/tasks/{task['id']}", headers=headers).json()["assignee_id"] == member["user"]["id"]
+
+
+def test_moving_project_between_teams_revokes_old_membership(client):
+    owner = register(client, "Workspace Owner", "workspace-owner@example.edu")
+    old_member = register(client, "Old Teammate", "old-team@example.edu")
+    new_member = register(client, "New Teammate", "new-team@example.edu")
+    headers = auth(owner["access_token"])
+    old_headers = auth(old_member["access_token"])
+    new_headers = auth(new_member["access_token"])
+    team_ids = []
+    for name, email, member_headers in [
+        ("Old team", "old-team@example.edu", old_headers),
+        ("New team", "new-team@example.edu", new_headers),
+    ]:
+        team = client.post("/api/teams", headers=headers, json={"name": name}).json()
+        team_ids.append(team["id"])
+        invite = client.post(f"/api/teams/{team['id']}/invite", headers=headers, json={"email": email}).json()
+        assert client.post(f"/api/teams/join/{invite['token']}", headers=member_headers).status_code == 200
+    project = client.post("/api/projects", headers=headers, json={"name": "Transferred work", "team_id": team_ids[0]}).json()
+    assert client.get(f"/api/projects/{project['id']}", headers=old_headers).status_code == 200
+    moved = client.put(f"/api/projects/{project['id']}", headers=headers, json={"name": "Transferred work", "team_id": team_ids[1]})
+    assert moved.status_code == 200, moved.text
+    assert client.get(f"/api/projects/{project['id']}", headers=old_headers).status_code == 403
+    assert client.get(f"/api/projects/{project['id']}", headers=new_headers).status_code == 200
+

@@ -61,7 +61,14 @@ def update_project(project_id: int, payload: ProjectInput, db: Session = Depends
         raise HTTPException(422, "Invalid project status or priority")
     if payload.team_id is not None:
         require_team_member(db, payload.team_id, user, leader=True)
-    for key, value in payload.model_dump().items(): setattr(project, key, value)
+    if payload.team_id != project.team_id:
+        db.query(ProjectMember).filter(ProjectMember.project_id == project.id, ProjectMember.user_id != project.owner_id).delete(synchronize_session=False)
+        if payload.team_id is not None:
+            for member in db.query(TeamMember).filter_by(team_id=payload.team_id).all():
+                if member.user_id != project.owner_id:
+                    db.add(ProjectMember(project_id=project.id, user_id=member.user_id))
+    for key, value in payload.model_dump().items():
+        setattr(project, key, value)
     log_activity(db, user, "updated project", project.name, project.id)
     for member in db.query(ProjectMember).filter_by(project_id=project.id).all():
         if member.user_id != user.id:
