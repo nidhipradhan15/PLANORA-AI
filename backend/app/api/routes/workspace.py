@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 from reportlab.lib.pagesizes import letter
@@ -43,12 +43,25 @@ def dashboard_report(db: Session = Depends(get_db), user: User = Depends(get_cur
         if user_row: row["name"] = user_row.name
     done = sum(t.status == "Completed" for t in tasks)
     statuses = {name: sum(t.status == name for t in tasks) for name in ["To Do", "In Progress", "In Review", "Completed"]}
+    today = date.today()
+    trend_start = today - timedelta(days=13)
+    trend = {trend_start + timedelta(days=i): {"created": 0, "completed": 0} for i in range(14)}
+    trend_start_utc = datetime.combine(trend_start, datetime.min.time(), tzinfo=timezone.utc)
+    activity = db.query(ActivityLog).filter(ActivityLog.project_id.in_(ids or [-1]), ActivityLog.created_at >= trend_start_utc).all()
+    for event in activity:
+        day = event.created_at.date()
+        if day not in trend:
+            continue
+        if event.action == "created task":
+            trend[day]["created"] += 1
+        elif event.action == "changed task status" and "→ Completed" in event.detail:
+            trend[day]["completed"] += 1
     risks = []
     for project in projects:
         p_tasks = [t for t in tasks if t.project_id == project.id]
-        late = sum(t.deadline and t.deadline < date.today() and t.status != "Completed" for t in p_tasks)
+        late = sum(bool(t.deadline and t.deadline < date.today() and t.status != "Completed") for t in p_tasks)
         if late: risks.append({"project_id": project.id, "project": project.name, "kind": "overdue", "count": late})
-    return {"projects": len(projects), "tasks": len(tasks), "completed": done, "completion": round(done * 100 / len(tasks)) if tasks else 0, "overdue": len(overdue), "status_counts": statuses, "members": list(members.values()), "risks": risks, "project_rows": [{"id": p.id, "name": p.name, "status": p.status, "deadline": p.deadline, "completion": round(100 * sum(t.status == "Completed" for t in tasks if t.project_id == p.id) / sum(t.project_id == p.id for t in tasks)) if any(t.project_id == p.id for t in tasks) else 0} for p in projects]}
+    return {"projects": len(projects), "tasks": len(tasks), "completed": done, "completion": round(done * 100 / len(tasks)) if tasks else 0, "overdue": len(overdue), "status_counts": statuses, "members": list(members.values()), "risks": risks, "productivity": [{"date": day.isoformat(), **trend[day]} for day in trend], "project_rows": [{"id": p.id, "name": p.name, "status": p.status, "deadline": p.deadline, "completion": round(100 * sum(t.status == "Completed" for t in tasks if t.project_id == p.id) / sum(t.project_id == p.id for t in tasks)) if any(t.project_id == p.id for t in tasks) else 0} for p in projects]}
 
 
 @router.get("/reports/project/{project_id}")

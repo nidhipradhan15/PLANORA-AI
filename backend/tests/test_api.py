@@ -210,3 +210,18 @@ def test_moving_project_between_teams_revokes_old_membership(client):
     assert client.get(f"/api/projects/{project['id']}", headers=old_headers).status_code == 403
     assert client.get(f"/api/projects/{project['id']}", headers=new_headers).status_code == 200
 
+
+def test_reports_productivity_trend_uses_task_activity(client):
+    owner = register(client, "Trend Owner", "trend-owner@example.edu")
+    headers = auth(owner["access_token"])
+    project = client.post("/api/projects", headers=headers, json={"name": "Trend project"}).json()
+    task = client.post("/api/tasks", headers=headers, json={"project_id": project["id"], "title": "Complete report chart"}).json()
+    completed = client.patch(f"/api/tasks/{task['id']}/status", headers=headers, json={"status": "Completed"})
+    assert completed.status_code == 200
+    report = client.get("/api/reports/dashboard", headers=headers)
+    assert report.status_code == 200
+    series = report.json()["productivity"]
+    assert len(series) == 14
+    today = next(item for item in series if item["date"] == __import__("datetime").date.today().isoformat())
+    assert today["created"] == 1 and today["completed"] == 1
+
