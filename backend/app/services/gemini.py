@@ -13,8 +13,10 @@ def generate_json(prompt: str, schema: dict, system_instruction: str = "") -> di
             model=settings.gemini_model,
             input=prompt,
             system_instruction=system_instruction or "Return only accurate structured output based on the supplied context.",
+            generation_config={"thinking_level": "low"},
             response_format={"type": "text", "mime_type": "application/json", "schema": schema},
             store=False,
+            timeout=60,
         )
         parsed = json.loads(result.output_text or "{}")
         if not isinstance(parsed, dict):

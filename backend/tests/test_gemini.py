@@ -34,6 +34,8 @@ def test_generate_json_uses_current_interactions_schema(monkeypatch):
         "mime_type": "application/json",
         "schema": schema,
     }
+    assert captured["generation_config"] == {"thinking_level": "low"}
+    assert captured["timeout"] == 60
     assert captured["store"] is False
 
 
